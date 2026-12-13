@@ -52,6 +52,12 @@ namespace UltimateAFK
         private static MethodInfo _exiledCustomRoleAdd;
         private static MethodInfo _exiledCustomRoleRemove;
 
+        private static MethodInfo _exiledItemGetSerial;
+        private static MethodInfo _exiledCustomItemTryGet;
+        private static MethodInfo _exiledCustomItemGive;
+
+        private static PropertyInfo _autoEventCurrentProp;
+
         private static Assembly FindLoadedAssembly(string simpleName)
         {
             Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
@@ -196,6 +202,56 @@ namespace UltimateAFK
                         new Type[] { exPlayerType },
                         null);
                 }
+
+                _exiledItemGetSerial = null;
+                Type exItemType = exApiAsm.GetType("Exiled.API.Features.Items.Item", false);
+                if (exItemType != null)
+                {
+                    MethodInfo[] itemGets = exItemType.GetMethods(BindingFlags.Public | BindingFlags.Static);
+                    for (int i = 0; i < itemGets.Length; i++)
+                    {
+                        MethodInfo m = itemGets[i];
+                        if (m.Name == "Get" && !m.IsGenericMethodDefinition)
+                        {
+                            ParameterInfo[] ps = m.GetParameters();
+                            if (ps.Length == 1 && ps[0].ParameterType == typeof(ushort))
+                            {
+                                _exiledItemGetSerial = m;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                Assembly exCiAsm = FindLoadedAssembly("Exiled.CustomItems");
+                if (exCiAsm != null && exItemType != null)
+                {
+                    Type exCiType = exCiAsm.GetType("Exiled.CustomItems.API.Features.CustomItem", false);
+                    if (exCiType != null)
+                    {
+                        MethodInfo[] tryGets = exCiType.GetMethods(BindingFlags.Public | BindingFlags.Static);
+                        for (int i = 0; i < tryGets.Length; i++)
+                        {
+                            MethodInfo m = tryGets[i];
+                            if (m.Name == "TryGet")
+                            {
+                                ParameterInfo[] ps = m.GetParameters();
+                                if (ps.Length == 2 && ps[0].ParameterType == exItemType && ps[1].IsOut)
+                                {
+                                    _exiledCustomItemTryGet = m;
+                                    break;
+                                }
+                            }
+                        }
+
+                        _exiledCustomItemGive = exCiType.GetMethod(
+                            "Give",
+                            BindingFlags.Public | BindingFlags.Instance,
+                            null,
+                            new Type[] { exPlayerType, typeof(bool) },
+                            null);
+                    }
+                }
             }
         }
 
@@ -339,38 +395,115 @@ namespace UltimateAFK
             return snap;
         }
 
-        public static void DetachFromPlayer(Player player, CustomRoleSnapshot snap, Action<string> logDebug)
+        public static bool IsAutoEventRunning()
         {
-            if (player == null || player.IsDestroyed || snap == null || !snap.HasAny)
+            try
+            {
+                if (_autoEventCurrentProp == null)
+                {
+                    Assembly aeAsm = FindLoadedAssembly("AutoEvent");
+                    if (aeAsm == null)
+                        return false;
+                    Type emType = aeAsm.GetType("AutoEvent.API.EventManager", false)
+                        ?? aeAsm.GetType("AutoEvent.Loader.EventManager", false);
+                    if (emType == null)
+                        return false;
+                    _autoEventCurrentProp = emType.GetProperty("CurrentEvent", BindingFlags.Public | BindingFlags.Static);
+                    if (_autoEventCurrentProp == null)
+                        return false;
+                }
+                return _autoEventCurrentProp.GetValue(null, null) != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static object TryCaptureExiledCustomItem(ushort serial, Action<string> logDebug)
+        {
+            if (serial == 0)
+                return null;
+            try
+            {
+                EnsureExiledResolved();
+                if (_exiledItemGetSerial == null || _exiledCustomItemTryGet == null)
+                    return null;
+                object exItem = _exiledItemGetSerial.Invoke(null, new object[] { serial });
+                if (exItem == null)
+                    return null;
+                object[] args = new object[] { exItem, null };
+                object found = _exiledCustomItemTryGet.Invoke(null, args);
+                if (found is bool && (bool)found && args[1] != null)
+                    return args[1];
+            }
+            catch (Exception ex)
+            {
+                if (logDebug != null)
+                    logDebug("Exiled.CustomItems capture warning: " + ex.Message);
+            }
+            return null;
+        }
+
+        public static bool TryGiveExiledCustomItem(Player replacement, object customItem, Action<string> logDebug)
+        {
+            if (replacement == null || replacement.IsDestroyed || customItem == null)
+                return false;
+            try
+            {
+                EnsureExiledResolved();
+                if (_exiledCustomItemGive == null)
+                    return false;
+                object exRep = GetExiledPlayer(replacement);
+                if (exRep == null)
+                    return false;
+                _exiledCustomItemGive.Invoke(customItem, new object[] { exRep, false });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (logDebug != null)
+                    logDebug("Exiled.CustomItems give warning: " + ex.Message);
+                return false;
+            }
+        }
+
+        public static void DetachUcrFromPlayer(Player player, CustomRoleSnapshot snap, Action<string> logDebug)
+        {
+            if (player == null || player.IsDestroyed || snap == null || snap.UcrRole == null)
                 return;
 
             try
             {
-                if (snap.UcrRole != null)
+                bool removed = false;
+                if (_ucrPlayerExtTryRemove != null)
                 {
-                    bool removed = false;
-                    if (_ucrPlayerExtTryRemove != null)
-                    {
-                        object res = _ucrPlayerExtTryRemove.Invoke(null, new object[] { player, false });
-                        removed = res is bool && (bool)res;
-                    }
-                    if (!removed && snap.UcrSummoned != null && _ucrSummonedRemove != null)
-                    {
-                        _ucrSummonedRemove.Invoke(snap.UcrSummoned, null);
-                    }
-                    if (logDebug != null)
-                        logDebug("Detached UCR custom role from AFK player " + player.Nickname);
+                    object res = _ucrPlayerExtTryRemove.Invoke(null, new object[] { player, false });
+                    removed = res is bool && (bool)res;
                 }
+                if (!removed && snap.UcrSummoned != null && _ucrSummonedRemove != null)
+                {
+                    _ucrSummonedRemove.Invoke(snap.UcrSummoned, null);
+                }
+                if (logDebug != null)
+                    logDebug("Detached UCR custom role from AFK player " + player.Nickname);
             }
             catch (Exception ex)
             {
                 if (logDebug != null)
                     logDebug("Failed to detach UCR custom role: " + ex.Message);
             }
+        }
+
+        public static void DetachExiledFromPlayer(Player player, CustomRoleSnapshot snap, Action<string> logDebug)
+        {
+            if (player == null || player.IsDestroyed || snap == null || snap.ExiledRoles == null || snap.ExiledRoles.Count == 0)
+                return;
 
             try
             {
-                if (snap.ExiledRoles != null && snap.ExiledRoles.Count > 0 && _exiledCustomRoleRemove != null)
+                EnsureExiledResolved();
+                if (_exiledCustomRoleRemove != null)
                 {
                     object exPlayer = GetExiledPlayer(player);
                     if (exPlayer != null)
@@ -391,6 +524,15 @@ namespace UltimateAFK
                 if (logDebug != null)
                     logDebug("Failed to detach EXILED custom role: " + ex.Message);
             }
+        }
+
+        public static void DetachFromPlayer(Player player, CustomRoleSnapshot snap, Action<string> logDebug)
+        {
+            if (player == null || player.IsDestroyed || snap == null || !snap.HasAny)
+                return;
+
+            DetachUcrFromPlayer(player, snap, logDebug);
+            DetachExiledFromPlayer(player, snap, logDebug);
 
             // Keep static searched flags referenced to avoid unused field warnings.
             if (!_ucrSearched && !_exiledSearched)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using InventorySystem.Items;
+using InventorySystem.Items.Usables.Scp330;
 using LabApi.Features.Wrappers;
 using MEC;
 using PlayerRoles;
@@ -13,12 +14,16 @@ namespace UltimateAFK
     {
         public ItemType Type;
         public bool WasEquipped;
+        public bool IsArmor;
         public bool IsFirearm;
         public uint AttachmentsCode;
         public int StoredAmmo;
         public int ChamberedAmmo;
         public bool MagazineInserted;
         public bool FlashlightEnabled;
+        public bool IsScp330;
+        public List<CandyKindID> Candies;
+        public object ExiledCustomItem;
     }
 
     public sealed class PlayerSnapshot
@@ -88,6 +93,8 @@ namespace UltimateAFK
                     CapturedItem ci = new CapturedItem();
                     ci.Type = item.Type;
                     ci.WasEquipped = equippedSerial != 0 && item.Serial == equippedSerial;
+                    ci.IsArmor = item is BodyArmorItem;
+                    ci.ExiledCustomItem = CustomRoleBridge.TryCaptureExiledCustomItem(item.Serial, logDebug);
 
                     FirearmItem firearm = item as FirearmItem;
                     if (firearm != null)
@@ -98,6 +105,15 @@ namespace UltimateAFK
                         ci.ChamberedAmmo = firearm.ChamberedAmmo;
                         ci.MagazineInserted = firearm.MagazineInserted;
                         ci.FlashlightEnabled = firearm.FlashlightEnabled;
+                    }
+                    else
+                    {
+                        Scp330Item scp330 = item as Scp330Item;
+                        if (scp330 != null && scp330.Candies != null && scp330.Candies.Count > 0)
+                        {
+                            ci.IsScp330 = true;
+                            ci.Candies = new List<CandyKindID>(scp330.Candies);
+                        }
                     }
                     snap.Items.Add(ci);
                 }
@@ -115,10 +131,14 @@ namespace UltimateAFK
             return snap;
         }
 
-        public void ApplyTo(Player replacement, Action<string> logDebug)
+        public void ApplyTo(Player replacement, Action<string> logDebug, Action onComplete)
         {
             if (replacement == null || replacement.IsDestroyed)
+            {
+                if (onComplete != null)
+                    onComplete();
                 return;
+            }
 
             bool customApplied = false;
             if (CustomRoles != null && CustomRoles.HasAny)
@@ -130,7 +150,7 @@ namespace UltimateAFK
             {
                 Timing.CallDelayed(0.45f, delegate
                 {
-                    RestoreLiveState(replacement, true, logDebug);
+                    RestoreLiveState(replacement, true, logDebug, onComplete);
                 });
                 return;
             }
@@ -138,11 +158,11 @@ namespace UltimateAFK
             replacement.SetRole(Role, RoleChangeReason.RemoteAdmin, RoleSpawnFlags.None);
             Timing.CallDelayed(0.25f, delegate
             {
-                RestoreLiveState(replacement, false, logDebug);
+                RestoreLiveState(replacement, false, logDebug, onComplete);
             });
         }
 
-        private void RestoreLiveState(Player replacement, bool hadCustomRole, Action<string> logDebug)
+        private void RestoreLiveState(Player replacement, bool hadCustomRole, Action<string> logDebug, Action onComplete)
         {
             try
             {
@@ -178,14 +198,32 @@ namespace UltimateAFK
                 if (StaminaRemaining >= 0f)
                     replacement.StaminaRemaining = StaminaRemaining;
 
-                if (Items.Count > 0 || Ammo.Count > 0)
+                if (hadCustomRole || replacement.IsHuman || Items.Count > 0 || Ammo.Count > 0)
                 {
                     replacement.ClearInventory(true, true);
 
                     Item toEquip = null;
+
+                    // Restore body armor first so inventory/ammo capacity limits apply cleanly.
                     for (int i = 0; i < Items.Count; i++)
                     {
                         CapturedItem ci = Items[i];
+                        if (!ci.IsArmor)
+                            continue;
+                        Item addedArmor = replacement.AddItem(ci.Type, ItemAddReason.AdminCommand);
+                        if (addedArmor != null && ci.WasEquipped)
+                            toEquip = addedArmor;
+                    }
+
+                    for (int i = 0; i < Items.Count; i++)
+                    {
+                        CapturedItem ci = Items[i];
+                        if (ci.IsArmor)
+                            continue;
+
+                        if (ci.ExiledCustomItem != null && CustomRoleBridge.TryGiveExiledCustomItem(replacement, ci.ExiledCustomItem, logDebug))
+                            continue;
+
                         Item added = replacement.AddItem(ci.Type, ItemAddReason.AdminCommand);
                         if (added == null)
                             continue;
@@ -210,6 +248,22 @@ namespace UltimateAFK
                                 }
                             }
                         }
+                        else if (ci.IsScp330 && ci.Candies != null && ci.Candies.Count > 0)
+                        {
+                            Scp330Item scp330 = added as Scp330Item;
+                            if (scp330 != null)
+                            {
+                                try
+                                {
+                                    scp330.SetCandies(ci.Candies, true);
+                                }
+                                catch (Exception ex)
+                                {
+                                    if (logDebug != null)
+                                        logDebug("SCP-330 candy restore warning: " + ex.Message);
+                                }
+                            }
+                        }
 
                         if (ci.WasEquipped)
                             toEquip = added;
@@ -228,6 +282,11 @@ namespace UltimateAFK
             {
                 if (logDebug != null)
                     logDebug("Error restoring player snapshot: " + ex.Message);
+            }
+            finally
+            {
+                if (onComplete != null)
+                    onComplete();
             }
         }
 

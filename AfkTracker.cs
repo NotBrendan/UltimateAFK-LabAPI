@@ -34,6 +34,7 @@ namespace UltimateAFK
         private readonly Dictionary<string, int> _afkOffenses;
         private CoroutineHandle _tickHandle;
         private bool _eventsRegistered;
+        private bool _lastAutoEventPaused;
 
         public AfkTracker(UltimateAfkPlugin plugin)
         {
@@ -192,7 +193,6 @@ namespace UltimateAFK
                 return;
             PlayerActivityState st = GetOrCreateState(player);
             st.IdleSeconds = 0f;
-            st.IsReplacing = false;
             if (player.Role == RoleTypeId.Spectator)
                 st.SpectatorSinceUtc = DateTime.UtcNow;
             SnapshotPose(player, st);
@@ -255,6 +255,21 @@ namespace UltimateAFK
                 Config cfg = _plugin.Config;
                 if (cfg == null || !cfg.IsEnabled || !Round.IsRoundInProgress)
                     continue;
+
+                if (CustomRoleBridge.IsAutoEventRunning())
+                {
+                    if (!_lastAutoEventPaused)
+                    {
+                        _lastAutoEventPaused = true;
+                        LogDebug("AutoEvent mini-game active; pausing AFK checks.");
+                    }
+                    continue;
+                }
+                if (_lastAutoEventPaused)
+                {
+                    _lastAutoEventPaused = false;
+                    LogDebug("AutoEvent mini-game ended; resuming AFK checks.");
+                }
 
                 int afkThreshold = Math.Max(5, cfg.AfkTime);
                 int graceDuration = Math.Max(1, cfg.GraceTime);
@@ -359,8 +374,10 @@ namespace UltimateAFK
 
                 // Clear inventory first so neither SetRole nor EXILED RemovalKillsPlayer scatters duplicate items on the floor.
                 afkPlayer.ClearInventory(true, true);
-                CustomRoleBridge.DetachFromPlayer(afkPlayer, snap.CustomRoles, LogDebug);
+                CustomRoleBridge.DetachUcrFromPlayer(afkPlayer, snap.CustomRoles, LogDebug);
                 afkPlayer.SetRole(RoleTypeId.Spectator, RoleChangeReason.RemoteAdmin, RoleSpawnFlags.None);
+                // Detach EXILED custom roles after moving to Spectator so RemovalKillsPlayer never kills/ragdolls the AFK player.
+                CustomRoleBridge.DetachExiledFromPlayer(afkPlayer, snap.CustomRoles, LogDebug);
 
                 st.IdleSeconds = 0f;
                 st.SpectatorSinceUtc = DateTime.UtcNow;
@@ -392,17 +409,21 @@ namespace UltimateAFK
                     repState.IsReplacing = true;
                     try
                     {
-                        snap.ApplyTo(replacement, LogDebug);
-                        repState.IdleSeconds = 0f;
-                        SnapshotPose(replacement, repState);
+                        snap.ApplyTo(replacement, LogDebug, delegate
+                        {
+                            repState.IdleSeconds = 0f;
+                            SnapshotPose(replacement, repState);
+                            repState.IsReplacing = false;
+                        });
                         replacement.SendHint(
                             string.Format("<color=#4ade80><b>AFK Replacement</b></color>\nYou replaced an AFK player as <color=#ffd166><b>{0}</b></color>!", snap.DisplayRoleName),
                             6f);
                         LabLogger.Info(string.Format("[UltimateAFK] Replaced AFK {0} ({1}) with Spectator {2}.", afkPlayer.Nickname, snap.DisplayRoleName, replacement.Nickname));
                     }
-                    finally
+                    catch
                     {
                         repState.IsReplacing = false;
+                        throw;
                     }
                 }
             }
