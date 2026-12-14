@@ -36,6 +36,7 @@ $refs = @(
 $sources = @(
   'AssemblyInfo.cs',
   'Config.cs',
+  'HintBridge.cs',
   'CustomRoleBridge.cs',
   'PlayerSnapshot.cs',
   'AfkTracker.cs',

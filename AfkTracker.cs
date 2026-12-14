@@ -20,7 +20,9 @@ namespace UltimateAFK
         public object LastScp079Camera;
         public float IdleSeconds;
         public DateTime SpectatorSinceUtc;
+        public RoleTypeId LastRole;
         public bool IsReplacing;
+        public bool InGraceWarning;
     }
 
     public sealed class AfkTracker
@@ -30,6 +32,7 @@ namespace UltimateAFK
         private const float CameraAngleEpsilon = 1.0f;
 
         private readonly UltimateAfkPlugin _plugin;
+        private readonly HintBridge _hints;
         private readonly Dictionary<int, PlayerActivityState> _states;
         private readonly Dictionary<string, int> _afkOffenses;
         private CoroutineHandle _tickHandle;
@@ -39,6 +42,7 @@ namespace UltimateAFK
         public AfkTracker(UltimateAfkPlugin plugin)
         {
             _plugin = plugin;
+            _hints = new HintBridge();
             _states = new Dictionary<int, PlayerActivityState>();
             _afkOffenses = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         }
@@ -69,11 +73,26 @@ namespace UltimateAFK
             PlayerEvents.InteractedElevator += OnPlayerInteractedElevator;
             PlayerEvents.InteractedScp330 += OnPlayerInteractedScp330;
             PlayerEvents.InteractedWarheadLever += OnPlayerInteractedWarheadLever;
+            PlayerEvents.InteractedLocker += OnPlayerInteractedLocker;
+            PlayerEvents.InteractedGenerator += OnPlayerInteractedGenerator;
             PlayerEvents.ChangedItem += OnPlayerChangedItem;
             PlayerEvents.DroppedItem += OnPlayerDroppedItem;
             PlayerEvents.PickedUpItem += OnPlayerPickedUpItem;
+            PlayerEvents.SearchingPickup += OnPlayerSearchingPickup;
+            PlayerEvents.PickedUpAmmo += OnPlayerPickedUpAmmo;
+            PlayerEvents.PickedUpArmor += OnPlayerPickedUpArmor;
+            PlayerEvents.DroppedAmmo += OnPlayerDroppedAmmo;
             PlayerEvents.ThrewItem += OnPlayerThrewItem;
             PlayerEvents.InspectedItem += OnPlayerInspectedItem;
+            PlayerEvents.UsingItem += OnPlayerUsingItem;
+            PlayerEvents.UsedItem += OnPlayerUsedItem;
+            PlayerEvents.ShotWeapon += OnPlayerShotWeapon;
+            PlayerEvents.ReloadingWeapon += OnPlayerReloadingWeapon;
+            PlayerEvents.AimedWeapon += OnPlayerAimedWeapon;
+            PlayerEvents.ToggledFlashlight += OnPlayerToggledFlashlight;
+            PlayerEvents.ToggledWeaponFlashlight += OnPlayerToggledWeaponFlashlight;
+            PlayerEvents.ToggledRadio += OnPlayerToggledRadio;
+            PlayerEvents.FlippedCoin += OnPlayerFlippedCoin;
             PlayerEvents.Jumped += OnPlayerJumped;
             PlayerEvents.MovementStateChanged += OnPlayerMovementStateChanged;
             PlayerEvents.UsedIntercom += OnPlayerUsedIntercom;
@@ -116,11 +135,26 @@ namespace UltimateAFK
             PlayerEvents.InteractedElevator -= OnPlayerInteractedElevator;
             PlayerEvents.InteractedScp330 -= OnPlayerInteractedScp330;
             PlayerEvents.InteractedWarheadLever -= OnPlayerInteractedWarheadLever;
+            PlayerEvents.InteractedLocker -= OnPlayerInteractedLocker;
+            PlayerEvents.InteractedGenerator -= OnPlayerInteractedGenerator;
             PlayerEvents.ChangedItem -= OnPlayerChangedItem;
             PlayerEvents.DroppedItem -= OnPlayerDroppedItem;
             PlayerEvents.PickedUpItem -= OnPlayerPickedUpItem;
+            PlayerEvents.SearchingPickup -= OnPlayerSearchingPickup;
+            PlayerEvents.PickedUpAmmo -= OnPlayerPickedUpAmmo;
+            PlayerEvents.PickedUpArmor -= OnPlayerPickedUpArmor;
+            PlayerEvents.DroppedAmmo -= OnPlayerDroppedAmmo;
             PlayerEvents.ThrewItem -= OnPlayerThrewItem;
             PlayerEvents.InspectedItem -= OnPlayerInspectedItem;
+            PlayerEvents.UsingItem -= OnPlayerUsingItem;
+            PlayerEvents.UsedItem -= OnPlayerUsedItem;
+            PlayerEvents.ShotWeapon -= OnPlayerShotWeapon;
+            PlayerEvents.ReloadingWeapon -= OnPlayerReloadingWeapon;
+            PlayerEvents.AimedWeapon -= OnPlayerAimedWeapon;
+            PlayerEvents.ToggledFlashlight -= OnPlayerToggledFlashlight;
+            PlayerEvents.ToggledWeaponFlashlight -= OnPlayerToggledWeaponFlashlight;
+            PlayerEvents.ToggledRadio -= OnPlayerToggledRadio;
+            PlayerEvents.FlippedCoin -= OnPlayerFlippedCoin;
             PlayerEvents.Jumped -= OnPlayerJumped;
             PlayerEvents.MovementStateChanged -= OnPlayerMovementStateChanged;
             PlayerEvents.UsedIntercom -= OnPlayerUsedIntercom;
@@ -137,6 +171,8 @@ namespace UltimateAFK
             Scp079Events.Pinged -= OnScp079Pinged;
             Scp079Events.GainedExperience -= OnScp079GainedExperience;
 
+            ClearAllGraceHints();
+            _hints.ResetAll();
             _states.Clear();
             _afkOffenses.Clear();
         }
@@ -162,10 +198,30 @@ namespace UltimateAFK
             {
                 st = new PlayerActivityState();
                 st.SpectatorSinceUtc = DateTime.UtcNow;
+                st.LastRole = player.Role;
                 SnapshotPose(player, st);
                 _states[player.PlayerId] = st;
             }
             return st;
+        }
+
+        private void ClearGraceIfNeeded(Player player, PlayerActivityState st)
+        {
+            if (st != null && st.InGraceWarning)
+            {
+                st.InGraceWarning = false;
+                if (player != null && !player.IsDestroyed)
+                    _hints.ClearPersistent(player);
+            }
+        }
+
+        private void ClearAllGraceHints()
+        {
+            foreach (Player p in Player.ReadyList)
+            {
+                if (p != null && !p.IsDestroyed)
+                    _hints.ClearPersistent(p);
+            }
         }
 
         private static void SnapshotPose(Player player, PlayerActivityState st)
@@ -184,6 +240,7 @@ namespace UltimateAFK
                 return;
             PlayerActivityState st = GetOrCreateState(player);
             st.IdleSeconds = 0f;
+            ClearGraceIfNeeded(player, st);
             SnapshotPose(player, st);
         }
 
@@ -193,8 +250,10 @@ namespace UltimateAFK
                 return;
             PlayerActivityState st = GetOrCreateState(player);
             st.IdleSeconds = 0f;
-            if (player.Role == RoleTypeId.Spectator)
+            ClearGraceIfNeeded(player, st);
+            if (player.Role == RoleTypeId.Spectator && st.LastRole != RoleTypeId.Spectator)
                 st.SpectatorSinceUtc = DateTime.UtcNow;
+            st.LastRole = player.Role;
             SnapshotPose(player, st);
         }
 
@@ -252,74 +311,94 @@ namespace UltimateAFK
             {
                 yield return Timing.WaitForSeconds(1f);
 
-                Config cfg = _plugin.Config;
-                if (cfg == null || !cfg.IsEnabled || !Round.IsRoundInProgress)
+                try
+                {
+                    TickOnce();
+                }
+                catch (Exception ex)
+                {
+                    LabLogger.Warn("[UltimateAFK] Tick error: " + ex.Message);
+                }
+            }
+        }
+
+        private void TickOnce()
+        {
+            Config cfg = _plugin.Config;
+            if (cfg == null || !cfg.IsEnabled || !Round.IsRoundInProgress)
+                return;
+
+            if (CustomRoleBridge.IsAutoEventRunning())
+            {
+                if (!_lastAutoEventPaused)
+                {
+                    _lastAutoEventPaused = true;
+                    ClearAllGraceHints();
+                    foreach (KeyValuePair<int, PlayerActivityState> kv in _states)
+                        kv.Value.InGraceWarning = false;
+                    LogDebug("AutoEvent mini-game active; pausing AFK checks.");
+                }
+                return;
+            }
+            if (_lastAutoEventPaused)
+            {
+                _lastAutoEventPaused = false;
+                LogDebug("AutoEvent mini-game ended; resuming AFK checks.");
+            }
+
+            int afkThreshold = Math.Max(5, cfg.AfkTime);
+            int graceDuration = Math.Max(1, cfg.GraceTime);
+            int totalThreshold = afkThreshold + graceDuration;
+
+            List<Player> players = new List<Player>(Player.ReadyList);
+            for (int i = 0; i < players.Count; i++)
+            {
+                Player p = players[i];
+                if (p == null || p.IsDestroyed || !p.IsReady || p.IsDummy || p.IsNpc || p.IsHost)
                     continue;
 
-                if (CustomRoleBridge.IsAutoEventRunning())
+                PlayerActivityState st = GetOrCreateState(p);
+                if (st.IsReplacing)
+                    continue;
+
+                if (p.Role == RoleTypeId.Spectator)
                 {
-                    if (!_lastAutoEventPaused)
-                    {
-                        _lastAutoEventPaused = true;
-                        LogDebug("AutoEvent mini-game active; pausing AFK checks.");
-                    }
+                    st.IdleSeconds = 0f;
+                    ClearGraceIfNeeded(p, st);
                     continue;
                 }
-                if (_lastAutoEventPaused)
+
+                if (ShouldIgnore(p))
                 {
-                    _lastAutoEventPaused = false;
-                    LogDebug("AutoEvent mini-game ended; resuming AFK checks.");
+                    st.IdleSeconds = 0f;
+                    ClearGraceIfNeeded(p, st);
+                    SnapshotPose(p, st);
+                    continue;
                 }
 
-                int afkThreshold = Math.Max(5, cfg.AfkTime);
-                int graceDuration = Math.Max(1, cfg.GraceTime);
-                int totalThreshold = afkThreshold + graceDuration;
-
-                List<Player> players = new List<Player>(Player.ReadyList);
-                for (int i = 0; i < players.Count; i++)
+                if (HasMovedOrRotated(p, st))
                 {
-                    Player p = players[i];
-                    if (p == null || p.IsDestroyed || !p.IsReady || p.IsDummy || p.IsNpc || p.IsHost)
-                        continue;
+                    st.IdleSeconds = 0f;
+                    ClearGraceIfNeeded(p, st);
+                    SnapshotPose(p, st);
+                    continue;
+                }
 
-                    PlayerActivityState st = GetOrCreateState(p);
-                    if (st.IsReplacing)
-                        continue;
+                st.IdleSeconds += 1f;
 
-                    if (p.Role == RoleTypeId.Spectator)
-                    {
-                        st.IdleSeconds = 0f;
-                        continue;
-                    }
-
-                    if (ShouldIgnore(p))
-                    {
-                        st.IdleSeconds = 0f;
-                        SnapshotPose(p, st);
-                        continue;
-                    }
-
-                    if (HasMovedOrRotated(p, st))
-                    {
-                        st.IdleSeconds = 0f;
-                        SnapshotPose(p, st);
-                        continue;
-                    }
-
-                    st.IdleSeconds += 1f;
-
-                    if (st.IdleSeconds >= afkThreshold && st.IdleSeconds < totalThreshold)
-                    {
-                        int remaining = Math.Max(1, (int)Math.Ceiling(totalThreshold - st.IdleSeconds));
-                        string hint = string.Format(
-                            "<color=#ff4444><b>AFK WARNING</b></color>\nMove or interact within <color=#ffd166><b>{0}s</b></color> or you will be moved to Spectator!",
-                            remaining);
-                        p.SendHint(hint, 1.2f);
-                    }
-                    else if (st.IdleSeconds >= totalThreshold)
-                    {
-                        HandleAfkPlayer(p, st);
-                    }
+                if (st.IdleSeconds >= afkThreshold && st.IdleSeconds < totalThreshold)
+                {
+                    int remaining = Math.Max(1, (int)Math.Ceiling(totalThreshold - st.IdleSeconds));
+                    string hint = string.Format(
+                        "<color=#ff4444><b>AFK WARNING</b></color>\nMove or interact within <color=#ffd166><b>{0}s</b></color> or you will be moved to Spectator!",
+                        remaining);
+                    st.InGraceWarning = true;
+                    _hints.ShowPersistent(p, hint);
+                }
+                else if (st.IdleSeconds >= totalThreshold)
+                {
+                    ClearGraceIfNeeded(p, st);
+                    HandleAfkPlayer(p, st);
                 }
             }
         }
@@ -380,6 +459,7 @@ namespace UltimateAFK
                 CustomRoleBridge.DetachExiledFromPlayer(afkPlayer, snap.CustomRoles, LogDebug);
 
                 st.IdleSeconds = 0f;
+                st.LastRole = RoleTypeId.Spectator;
                 st.SpectatorSinceUtc = DateTime.UtcNow;
 
                 int offenses = 0;
@@ -400,7 +480,7 @@ namespace UltimateAFK
                 }
                 else
                 {
-                    afkPlayer.SendHint("<color=#ff5555><b>You were moved to Spectator for being AFK.</b></color>", 6f);
+                    _hints.ShowNotice(afkPlayer, "<color=#ff5555><b>You were moved to Spectator for being AFK.</b></color>", 6f);
                 }
 
                 if (replacement != null && !replacement.IsDestroyed)
@@ -412,10 +492,12 @@ namespace UltimateAFK
                         snap.ApplyTo(replacement, LogDebug, delegate
                         {
                             repState.IdleSeconds = 0f;
+                            repState.LastRole = replacement.Role;
                             SnapshotPose(replacement, repState);
                             repState.IsReplacing = false;
                         });
-                        replacement.SendHint(
+                        _hints.ShowNotice(
+                            replacement,
                             string.Format("<color=#4ade80><b>AFK Replacement</b></color>\nYou replaced an AFK player as <color=#ffd166><b>{0}</b></color>!", snap.DisplayRoleName),
                             6f);
                         LabLogger.Info(string.Format("[UltimateAFK] Replaced AFK {0} ({1}) with Spectator {2}.", afkPlayer.Nickname, snap.DisplayRoleName, replacement.Nickname));
@@ -440,6 +522,9 @@ namespace UltimateAFK
         // --- Server Event Handlers ---
         private void OnRoundStarted()
         {
+            _hints.ResetAll();
+            _hints.ResetProbe();
+            CustomRoleBridge.ResetCache();
             foreach (Player p in Player.ReadyList)
                 ResetState(p);
             StartLoop();
@@ -448,18 +533,24 @@ namespace UltimateAFK
         private void OnWaitingForPlayers()
         {
             StopLoop();
+            ClearAllGraceHints();
+            _hints.ResetAll();
             _states.Clear();
         }
 
         private void OnRoundReset()
         {
             StopLoop();
+            ClearAllGraceHints();
+            _hints.ResetAll();
             _states.Clear();
         }
 
         private void OnRoundEnded(RoundEndedEventArgs ev)
         {
             StopLoop();
+            ClearAllGraceHints();
+            _hints.ResetAll();
         }
 
         // --- Player Event Handlers ---
@@ -471,7 +562,10 @@ namespace UltimateAFK
         private void OnPlayerLeft(PlayerLeftEventArgs ev)
         {
             if (ev.Player != null)
+            {
+                _hints.ClearTracked(ev.Player.PlayerId);
                 _states.Remove(ev.Player.PlayerId);
+            }
         }
 
         private void OnPlayerChangedRole(PlayerChangedRoleEventArgs ev)
@@ -488,11 +582,26 @@ namespace UltimateAFK
         private void OnPlayerInteractedElevator(PlayerInteractedElevatorEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerInteractedScp330(PlayerInteractedScp330EventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerInteractedWarheadLever(PlayerInteractedWarheadLeverEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerInteractedLocker(PlayerInteractedLockerEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerInteractedGenerator(PlayerInteractedGeneratorEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerChangedItem(PlayerChangedItemEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerDroppedItem(PlayerDroppedItemEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerPickedUpItem(PlayerPickedUpItemEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerSearchingPickup(PlayerSearchingPickupEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerPickedUpAmmo(PlayerPickedUpAmmoEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerPickedUpArmor(PlayerPickedUpArmorEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerDroppedAmmo(PlayerDroppedAmmoEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerThrewItem(PlayerThrewItemEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerInspectedItem(PlayerInspectedItemEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerUsingItem(PlayerUsingItemEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerUsedItem(PlayerUsedItemEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerShotWeapon(PlayerShotWeaponEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerReloadingWeapon(PlayerReloadingWeaponEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerAimedWeapon(PlayerAimedWeaponEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerToggledFlashlight(PlayerToggledFlashlightEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerToggledWeaponFlashlight(PlayerToggledWeaponFlashlightEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerToggledRadio(PlayerToggledRadioEventArgs ev) { MarkActive(ev.Player); }
+        private void OnPlayerFlippedCoin(PlayerFlippedCoinEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerJumped(PlayerJumpedEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerMovementStateChanged(PlayerMovementStateChangedEventArgs ev) { MarkActive(ev.Player); }
         private void OnPlayerUsedIntercom(PlayerUsedIntercomEventArgs ev) { MarkActive(ev.Player); }

@@ -56,7 +56,18 @@ namespace UltimateAFK
         private static MethodInfo _exiledCustomItemTryGet;
         private static MethodInfo _exiledCustomItemGive;
 
+        private static bool _autoEventSearched;
         private static PropertyInfo _autoEventCurrentProp;
+
+        public static void ResetCache()
+        {
+            if (_ucrSummonedType == null)
+                _ucrSearched = false;
+            if (_exiledExtGetCustomRoles == null)
+                _exiledSearched = false;
+            if (_autoEventCurrentProp == null)
+                _autoEventSearched = false;
+        }
 
         private static Assembly FindLoadedAssembly(string simpleName)
         {
@@ -75,7 +86,7 @@ namespace UltimateAFK
 
         private static void EnsureUcrResolved()
         {
-            if (_ucrSummonedType != null)
+            if (_ucrSearched || _ucrSummonedType != null)
                 return;
 
             Assembly ucrAsm = FindLoadedAssembly("UncomplicatedCustomRoles");
@@ -145,7 +156,7 @@ namespace UltimateAFK
 
         private static void EnsureExiledResolved()
         {
-            if (_exiledExtGetCustomRoles != null)
+            if (_exiledSearched || _exiledExtGetCustomRoles != null)
                 return;
 
             Assembly exApiAsm = FindLoadedAssembly("Exiled.API");
@@ -401,6 +412,10 @@ namespace UltimateAFK
             {
                 if (_autoEventCurrentProp == null)
                 {
+                    if (_autoEventSearched)
+                        return false;
+                    _autoEventSearched = true;
+
                     Assembly aeAsm = FindLoadedAssembly("AutoEvent");
                     if (aeAsm == null)
                         return false;
