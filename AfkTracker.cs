@@ -7,6 +7,7 @@ using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
 using MEC;
 using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
 using UnityEngine;
 using LabLogger = LabApi.Features.Console.Logger;
 
@@ -224,13 +225,53 @@ namespace UltimateAFK
             }
         }
 
+        private static Vector2 SafeLookRotation(Player player)
+        {
+            if (player == null || player.IsDestroyed)
+                return Vector2.zero;
+
+            try
+            {
+                if (!(player.RoleBase is IFpcRole))
+                    return Vector2.zero;
+
+                return player.LookRotation;
+            }
+            catch
+            {
+                return Vector2.zero;
+            }
+        }
+
+        private static Quaternion SafeCameraRotation(Player player)
+        {
+            if (player == null || player.IsDestroyed)
+                return Quaternion.identity;
+
+            try
+            {
+                return player.Camera != null ? player.Camera.rotation : Quaternion.identity;
+            }
+            catch
+            {
+                return Quaternion.identity;
+            }
+        }
+
         private static void SnapshotPose(Player player, PlayerActivityState st)
         {
             if (player == null || player.IsDestroyed)
                 return;
-            st.LastPosition = player.Position;
-            st.LastLookRotation = player.LookRotation;
-            st.LastCameraRotation = player.Camera != null ? player.Camera.rotation : Quaternion.identity;
+            try
+            {
+                st.LastPosition = player.Position;
+            }
+            catch
+            {
+                st.LastPosition = Vector3.zero;
+            }
+            st.LastLookRotation = SafeLookRotation(player);
+            st.LastCameraRotation = SafeCameraRotation(player);
             st.LastScp079Camera = player.Role == RoleTypeId.Scp079 ? PlayerSnapshot.TryGetScp079Camera(player) : null;
         }
 
@@ -285,11 +326,11 @@ namespace UltimateAFK
             if (posDelta.sqrMagnitude > PositionEpsilonSq)
                 return true;
 
-            Vector2 lookDelta = player.LookRotation - st.LastLookRotation;
+            Vector2 lookDelta = SafeLookRotation(player) - st.LastLookRotation;
             if (lookDelta.sqrMagnitude > LookEpsilonSq)
                 return true;
 
-            if (player.Camera != null && Quaternion.Angle(player.Camera.rotation, st.LastCameraRotation) > CameraAngleEpsilon)
+            if (player.Camera != null && Quaternion.Angle(SafeCameraRotation(player), st.LastCameraRotation) > CameraAngleEpsilon)
                 return true;
 
             if (player.Role == RoleTypeId.Scp079)
